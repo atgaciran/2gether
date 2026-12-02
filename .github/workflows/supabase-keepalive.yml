@@ -1,0 +1,46 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Runs every 3 days at 09:00 UTC to prevent Supabase free-tier 7-day inactivity pause
+    - cron: '0 9 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    # Public repo guard: scheduled runs only execute when repo variable ENABLE_KEEPALIVE is set to 'true'
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_KEEPALIVE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase keepalive RPC
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Error: SUPABASE_URL and SUPABASE_ANON_KEY GitHub Secrets must be set."
+            exit 1
+          fi
+
+          # Remove trailing slash if present
+          BASE_URL="${SUPABASE_URL%/}"
+
+          RESPONSE=$(curl -sS -w "\n%{http_code}" \
+            -X POST "${BASE_URL}/rest/v1/rpc/keepalive_ping" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{}')
+
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          BODY=$(echo "$RESPONSE" | sed '$d')
+
+          echo "HTTP Status: ${HTTP_CODE}"
+          echo "Response: ${BODY}"
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Supabase keep-alive ping failed!"
+            exit 1
+          fi
+
+          echo "Supabase keep-alive ping succeeded."
