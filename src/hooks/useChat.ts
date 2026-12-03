@@ -16,6 +16,17 @@ export interface DecryptedMessage {
   decryptionFailed: boolean;
   createdAt: string;
   seenAt: string | null;
+  /** True when delivered directly over WebSocket Broadcast (never written to Postgres) */
+  ephemeralDirect: boolean;
+}
+
+interface DirectBroadcastPayload {
+  id: string;
+  sender: PartnerRole;
+  recipient: PartnerRole;
+  ciphertext: string;
+  iv: string;
+  created_at: string;
 }
 
 interface UseChatOptions {
@@ -54,11 +65,25 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
   const [partnerTyping, setPartnerTyping] = useState(false);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const partnerOnlineRef = useRef(false);
+  const messagesRef = useRef<DecryptedMessage[]>([]);
+  const pendingAcksRef = useRef<Map<string, number>>(new Map());
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingSentRef = useRef<number>(0);
 
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    partnerOnlineRef.current = partnerOnline;
+  }, [partnerOnline]);
+
   const decryptRow = useCallback(
-    async (row: EncryptedMessageRow): Promise<DecryptedMessage> => {
+    async (
+      row: EncryptedMessageRow,
+      ephemeralDirect = false
+    ): Promise<DecryptedMessage> => {
       try {
         const text = await decryptMessage(row.ciphertext, row.iv, cryptoKey);
         return {
@@ -69,6 +94,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
           decryptionFailed: false,
           createdAt: row.created_at,
           seenAt: row.seen_at,
+          ephemeralDirect,
         };
       } catch {
         return {
@@ -79,6 +105,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
           decryptionFailed: true,
           createdAt: row.created_at,
           seenAt: row.seen_at,
+          ephemeralDirect,
         };
       }
     },
@@ -105,45 +132,90 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
     }
 
     const rows = (data ?? []) as EncryptedMessageRow[];
-    const decrypted = await Promise.all(rows.map(decryptRow));
-    setMessages(decrypted);
+    const decryptedDb = await Promise.all(
+      rows.map((r) => decryptRow(r, false))
+    );
+    const dbIds = new Set(decryptedDb.map((m) => m.id));
+
+    // Preserve RAM-only direct WebSocket messages alongside DB messages
+    setMessages((prev) => {
+      const directOnly = prev.filter(
+        (m) => m.ephemeralDirect && !dbIds.has(m.id)
+      );
+      return [...decryptedDb, ...directOnly].sort(
+        (a, b) =>
+          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+    });
     setError(null);
   }, [client, decryptRow]);
 
-  // Hard-delete all messages seen by current user
+  // Hard-delete ALL seen messages (both incoming seen by me & outgoing seen by partner)
   const purgeSeenMessages = useCallback(async () => {
-    try {
-      await client
-        .from("messages")
-        .delete()
-        .eq("recipient", role)
-        .not("seen_at", "is", null);
+    const allSeen = messagesRef.current.filter((m) => m.seenAt !== null);
+    const directIds = allSeen
+      .filter((m) => m.ephemeralDirect)
+      .map((m) => m.id);
+    const hasDbSeen = allSeen.some((m) => !m.ephemeralDirect);
 
-      setMessages((prev) =>
-        prev.filter((m) => !(m.recipient === role && m.seenAt !== null))
-      );
-      broadcastSync();
-    } catch {
-      // Best-effort cleanup
+    if (directIds.length > 0) {
+      setMessages((prev) => prev.filter((m) => !directIds.includes(m.id)));
+      void channelRef.current?.send({
+        type: "broadcast",
+        event: "direct_burned",
+        payload: { ids: directIds },
+      });
     }
-  }, [broadcastSync, client, role]);
+
+    if (hasDbSeen) {
+      try {
+        await client.from("messages").delete().not("seen_at", "is", null);
+
+        setMessages((prev) => prev.filter((m) => m.seenAt === null));
+        broadcastSync();
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+  }, [broadcastSync, client]);
 
   const markUnseenAsSeen = useCallback(
-    async (ids: string[]) => {
-      if (ids.length === 0) return;
+    async (unseen: DecryptedMessage[]) => {
+      if (unseen.length === 0) return;
       const now = new Date().toISOString();
-      const { error: updateErr } = await client
-        .from("messages")
-        .update({ seen_at: now })
-        .in("id", ids)
-        .eq("recipient", role)
-        .is("seen_at", null);
 
-      if (!updateErr) {
+      const directIds = unseen
+        .filter((m) => m.ephemeralDirect)
+        .map((m) => m.id);
+      const dbIds = unseen.filter((m) => !m.ephemeralDirect).map((m) => m.id);
+
+      // 1. Zero-HTTP seen receipt for direct WebSocket messages
+      if (directIds.length > 0) {
         setMessages((prev) =>
-          prev.map((m) => (ids.includes(m.id) ? { ...m, seenAt: now } : m))
+          prev.map((m) => (directIds.includes(m.id) ? { ...m, seenAt: now } : m))
         );
-        broadcastSync();
+        void channelRef.current?.send({
+          type: "broadcast",
+          event: "direct_seen",
+          payload: { ids: directIds, seenAt: now },
+        });
+      }
+
+      // 2. DB seen receipt for offline-queued messages
+      if (dbIds.length > 0) {
+        const { error: updateErr } = await client
+          .from("messages")
+          .update({ seen_at: now })
+          .in("id", dbIds)
+          .eq("recipient", role)
+          .is("seen_at", null);
+
+        if (!updateErr) {
+          setMessages((prev) =>
+            prev.map((m) => (dbIds.includes(m.id) ? { ...m, seenAt: now } : m))
+          );
+          broadcastSync();
+        }
       }
     },
     [broadcastSync, client, role]
@@ -158,22 +230,17 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
       setLoading(true);
       setError(null);
 
-      // 1. Startup safety net: remove any seen messages left over from an abrupt crash
-      await client
-        .from("messages")
-        .delete()
-        .eq("recipient", role)
-        .not("seen_at", "is", null);
+      // 1. Startup safety net: remove any DB seen messages left over from an abrupt crash
+      await client.from("messages").delete().not("seen_at", "is", null);
 
       if (!active) return;
 
-      // 2. Fetch remaining active messages via PostgREST (uses x-room-secret header)
+      // 2. Fetch any offline-queued messages via PostgREST (uses x-room-secret header)
       await fetchMessages();
       if (!active) return;
       setLoading(false);
 
       // 3. Subscribe to secret-derived Broadcast & Presence channel
-      // (Bypasses postgres_changes limitation where WebSockets cannot send x-room-secret)
       const channelName = await deriveChannelName(roomConfig.roomSecret);
       if (!active) return;
 
@@ -185,6 +252,63 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
         })
         .on("broadcast", { event: "sync" }, () => {
           void fetchMessages();
+        })
+        // Direct Zero-DB encrypted message received over WebSocket
+        .on("broadcast", { event: "direct_msg" }, async ({ payload }) => {
+          const msgPayload = payload as DirectBroadcastPayload | undefined;
+          if (!msgPayload || msgPayload.recipient !== role) return;
+
+          // Immediately send delivery ACK so sender skips DB fallback
+          void channel.send({
+            type: "broadcast",
+            event: "direct_ack",
+            payload: { id: msgPayload.id },
+          });
+
+          const decrypted = await decryptRow(
+            {
+              id: msgPayload.id,
+              sender: msgPayload.sender,
+              recipient: msgPayload.recipient,
+              ciphertext: msgPayload.ciphertext,
+              iv: msgPayload.iv,
+              created_at: msgPayload.created_at,
+              seen_at: null,
+            },
+            true
+          );
+
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === decrypted.id)) return prev;
+            return [...prev, decrypted];
+          });
+        })
+        // Partner confirmed receipt of our direct WebSocket message -> cancel DB fallback
+        .on("broadcast", { event: "direct_ack" }, ({ payload }) => {
+          const id = (payload as { id?: string } | undefined)?.id;
+          if (!id) return;
+          const timer = pendingAcksRef.current.get(id);
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            pendingAcksRef.current.delete(id);
+          }
+        })
+        // Partner saw our direct WebSocket message -> show double checkmark (zero HTTP)
+        .on("broadcast", { event: "direct_seen" }, ({ payload }) => {
+          const data = payload as
+            | { ids?: string[]; seenAt?: string }
+            | undefined;
+          if (!data?.ids?.length || !data.seenAt) return;
+          const { ids, seenAt } = data;
+          setMessages((prev) =>
+            prev.map((m) => (ids.includes(m.id) ? { ...m, seenAt } : m))
+          );
+        })
+        // Partner burned/cleared direct messages -> remove from our RAM too
+        .on("broadcast", { event: "direct_burned" }, ({ payload }) => {
+          const ids = (payload as { ids?: string[] } | undefined)?.ids;
+          if (!ids?.length) return;
+          setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
         })
         .on("presence", { event: "sync" }, () => {
           const state = channel.presenceState();
@@ -215,6 +339,10 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
 
     return () => {
       active = false;
+      for (const timer of pendingAcksRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      pendingAcksRef.current.clear();
       if (typingTimeoutRef.current) {
         window.clearTimeout(typingTimeoutRef.current);
       }
@@ -223,29 +351,28 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
       }
       channelRef.current = null;
     };
-  }, [client, fetchMessages, partnerRole, role, roomConfig.roomSecret]);
+  }, [client, decryptRow, fetchMessages, partnerRole, role, roomConfig.roomSecret]);
 
-  // Mark incoming messages as seen & re-sync whenever window regains focus
+  // Mark incoming messages as seen whenever window is focused
   useEffect(() => {
     const checkAndMarkSeen = () => {
       if (!document.hasFocus()) return;
-      const unseenIds = messages
-        .filter((m) => m.recipient === role && m.seenAt === null)
-        .map((m) => m.id);
-      if (unseenIds.length > 0) {
-        void markUnseenAsSeen(unseenIds);
+      const unseen = messages.filter(
+        (m) => m.recipient === role && m.seenAt === null
+      );
+      if (unseen.length > 0) {
+        void markUnseenAsSeen(unseen);
       }
     };
 
     const handleFocus = () => {
-      void fetchMessages();
       checkAndMarkSeen();
     };
 
     checkAndMarkSeen();
     window.addEventListener("focus", handleFocus);
     return () => window.removeEventListener("focus", handleFocus);
-  }, [fetchMessages, markUnseenAsSeen, messages, role]);
+  }, [markUnseenAsSeen, messages, role]);
 
   // Exit-delete hook: Tauri CloseRequested + browser beforeunload fallback
   useEffect(() => {
@@ -272,8 +399,14 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
     }
 
     const handleBeforeUnload = () => {
+      // Only send HTTP DELETE if there are actually DB-persisted seen messages
+      const hasDbSeen = messagesRef.current.some(
+        (m) => m.seenAt !== null && !m.ephemeralDirect
+      );
+      if (!hasDbSeen) return;
+
       const baseUrl = roomConfig.supabaseUrl.replace(/\/$/, "");
-      const url = `${baseUrl}/rest/v1/messages?recipient=eq.${role}&seen_at=not.is.null`;
+      const url = `${baseUrl}/rest/v1/messages?seen_at=not.is.null`;
       void fetch(url, {
         method: "DELETE",
         keepalive: true,
@@ -301,9 +434,73 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
       setError(null);
       try {
         const { ciphertext, iv } = await encryptMessage(text, cryptoKey);
+        const id = crypto.randomUUID();
+        const createdAt = new Date().toISOString();
+
+        // MODE 1: Partner is online -> Direct WebSocket Broadcast (Zero HTTP, Zero DB!)
+        if (partnerOnlineRef.current && channelRef.current) {
+          const localMsg: DecryptedMessage = {
+            id,
+            sender: role,
+            recipient: partnerRole,
+            text,
+            decryptionFailed: false,
+            createdAt,
+            seenAt: null,
+            ephemeralDirect: true,
+          };
+
+          setMessages((prev) => [...prev, localMsg]);
+
+          const payload: DirectBroadcastPayload = {
+            id,
+            sender: role,
+            recipient: partnerRole,
+            ciphertext,
+            iv,
+            created_at: createdAt,
+          };
+
+          void channelRef.current.send({
+            type: "broadcast",
+            event: "direct_msg",
+            payload,
+          });
+
+          // Safety net: if partner fails to ACK within 1.8s (e.g. sudden disconnect),
+          // fall back to storing the encrypted message in Postgres so it isn't lost.
+          const fallbackTimer = window.setTimeout(() => {
+            pendingAcksRef.current.delete(id);
+            void (async () => {
+              const { error: fallbackErr } = await client
+                .from("messages")
+                .insert({
+                  id,
+                  sender: role,
+                  recipient: partnerRole,
+                  ciphertext,
+                  iv,
+                });
+              if (!fallbackErr) {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === id ? { ...m, ephemeralDirect: false } : m
+                  )
+                );
+                broadcastSync();
+              }
+            })();
+          }, 1800);
+
+          pendingAcksRef.current.set(id, fallbackTimer);
+          return;
+        }
+
+        // MODE 2: Partner is offline -> Store encrypted in Postgres queue
         const { data, error: insertErr } = await client
           .from("messages")
           .insert({
+            id,
             sender: role,
             recipient: partnerRole,
             ciphertext,
@@ -318,7 +515,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
         }
 
         if (data) {
-          const newMsg = await decryptRow(data as EncryptedMessageRow);
+          const newMsg = await decryptRow(data as EncryptedMessageRow, false);
           setMessages((prev) => {
             if (prev.some((m) => m.id === newMsg.id)) return prev;
             return [...prev, newMsg];
