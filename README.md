@@ -1,72 +1,78 @@
 # 2gether
 
-**2gether**, yalnızca **2 kişinin** kullanması için geliştirilmiş; hesap/kayıt akışı olmayan, **uçtan uca şifreli (E2EE)**, çevrimiçi sohbette **veritabanına tek satır bile yazmayan (Sıfır-DB)**, çevrimdışı bırakılan mesajları ise görüldükten sonra çıkıldığı anda **kalıcı olarak silen** gizlilik odaklı masaüstü mesajlaşma uygulamasıdır.
+**English** | [Türkçe](README.tr.md)
 
-> **BYOS (Bring Your Own Supabase) Modeli:** Merkezi bir sunucuya bağımlı olmadan herkes kendi ücretsiz Supabase projesini kurup kendi `.env` dosyasıyla yalnızca 2 kişilik özel uygulamasını lokalde derleyebilir.
+**2gether** is a privacy-focused, account-free, **end-to-end encrypted (E2EE)** messenger designed exclusively for **two people**. When both partners are online, messages travel over a **Zero-DB WebSocket Broadcast** channel without writing a single row to the database; offline messages are **permanently deleted** from Postgres once seen and the session is closed, locked, or cleared.
 
----
-
-## Öne Çıkan Özellikler
-
-- **Uçtan Uca Şifreleme (E2EE):** Mesajlar cihazdan çıkmadan önce **Web Crypto API (`PBKDF2 / 310.000 iterasyon` + `AES-256-GCM`)** ile şifrelenir. Parola asla diske veya sunucuya gönderilmez; veritabanında yalnızca şifreli metin (`ciphertext` + `iv`) bulunur.
-- **Çevrimiçi Sıfır-DB / Sıfır-HTTP Modu:**
-  - İki kişi de çevrimiçiyken şifreli mesajlar, görüldü bilgisi (`✓✓`) ve temizleme olayları **Postgres'e hiç yazılmadan** ve **HTTP `GET`/`POST`/`DELETE` isteği oluşturmadan** doğrudan gizli WebSocket Broadcast kanalıyla iletilir.
-  - Teslim onayı (`ACK`) 1.8 saniye içinde gelmezse veya partner çevrimdışıysa, mesaj kaybını önlemek için şifreli olarak Supabase bekleme kutusuna kaydedilir.
-- **Görüldü & Çıkışta Kalıcı Silme (Ephemeral):**
-  - Çevrimdışı bırakılan mesajlar partner tarafından görüldüğünde `seen_at` ile işaretlenir; uygulama kapatıldığında (`Tauri onCloseRequested` / tarayıcı `beforeunload`), kilitlendiğinde, AFK süresi dolduğunda veya **Temizle** butonuna basıldığında veritabanından kalıcı olarak silinir (`DELETE`).
-  - Mesajlar yalnızca RAM'de yaşar; diske **asla** önbelleklenmez.
-- **Girişsiz Güvenlik & AFK Otomatik Kilit:**
-  - Hesap/e-posta/telefon kaydı yoktur. Yalnızca cihaz rolü (`partner_a` / `partner_b`) ve **Ortak Şifreleme Parolası** (256-bit rastgele parola üretici dahil) ile çalışır.
-  - Ayarlanabilir **AFK Otomatik Kilit** (*Kapalı / 1 / 3 / 5 / 15 / 30 dk*, varsayılan 5 dk) ve anlık kilitleme (`Ctrl + L`).
-- **5 Sekmeli Tam Kapsamlı Tema Stüdyosu:**
-  - Role göre otomatik gelen özel temalar + 6 hazır tema + **Kayıtlı Temalarım** (cihaz sıfırlamada korunur).
-  - 11 renk alanı (renk seçici + HEX + WCAG düşük kontrast uyarısı), düz/açılı gradyan arka plan, 6 SVG deseni + opaklık, 5 yazı tipi, yazı boyutu, 3 balon tarzı, köşe yuvarlaklığı, yoğunluk ve **JSON tema paylaşımı**.
-- **Çevrimdışı Emoji Penceresi:** 5 kategorili, sabit boyutlu, Türkçe/İngilizce aramalı ve temayla uyumlu emoji seçici.
+> **Self-Hosted Supabase Model:** Without relying on any central third-party server, you can spin up your own free Supabase project, configure your local `.env`, and run or build a private two-person app completely under your control.
 
 ---
 
-## Teknoloji Yığını
+## Highlights
 
-- **Masaüstü:** Tauri v2 (Rust + `@tauri-apps/plugin-store`)
-- **Arayüz:** React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide Icons
-- **Altyapı:** Supabase (PostgreSQL + RLS + Realtime Broadcast & Presence)
-- **Şifreleme:** Web Crypto API (`AES-256-GCM`, `PBKDF2`, `SHA-256`)
-
----
-
-## Sıfırdan Kurulum Rehberi (Adım Adım)
-
-Bu projeyi indirip kendi 2 kişilik özel kurulumunu yapmak için aşağıdaki 6 adımı sırayla izle.
-
-### Ön Gereksinimler
-
-- **Node.js** (v20 veya üzeri) ve **npm**
-- Ücretsiz bir [Supabase](https://supabase.com/) hesabı
-- *(Yalnızca masaüstü `.exe` / `.msi` / `.dmg` derlemek için)* **Rust** ([rustup.rs](https://rustup.rs/)) ve Windows'ta **Visual Studio C++ Build Tools** *(Tarayıcıda `npm run dev` ile çalıştırmak için Rust gerekmez.)*
-
----
-
-### Adım 1: Kendi Supabase Projeni Oluştur
-
-1. [Supabase Dashboard](https://supabase.com/dashboard) üzerinden yeni bir proje oluştur.
-2. Proje oluşturma ekranındaki 3 güvenlik seçeneğini şu şekilde ayarla:
-   - **Enable Data API:** ✅ Açık
-   - **Grant API access to new tables automatically:** ❌ Kapalı *(En az yetki prensibi)*
-   - **Enable RLS on new tables automatically:** ✅ Açık *(Varsayılan olarak tüm erişimi reddeder)*
+- **End-to-End Encryption (E2EE):** All messages, replies, and images are encrypted client-side using the **Web Crypto API (`PBKDF2 / 310,000 iterations` + `roomSecret` salt + `AES-256-GCM`)**. The shared passphrase never leaves your device; only encrypted payloads (`ciphertext` + `iv`) ever cross the wire.
+- **Online Zero-DB / Zero-HTTP Mode:**
+  - When both partners are online, encrypted messages, seen receipts (`✓✓`), and burn/delete events are delivered directly over a secret-derived WebSocket Broadcast channel — **never written to Postgres** and generating zero HTTP `GET`/`POST`/`DELETE` requests.
+  - If an `ACK` is not received within 1.8 seconds or your partner is offline, the encrypted message automatically falls back to the Supabase queue so nothing is lost.
+- **Ephemeral & Instant Burn:**
+  - Offline-queued messages are marked with `seen_at` when viewed and **permanently deleted (`DELETE`)** on app close (`Tauri onCloseRequested` / browser `beforeunload`), manual lock, `Ctrl+L`, AFK auto-lock, or clicking **Clear**.
+  - **Single-message burn:** Delete any individual message instantly from both sides with one click.
+  - Messages live in RAM only and are **never** cached to disk.
+- **Encrypted Image Sharing:**
+  - Attach via file picker, `Ctrl+V` clipboard paste, or drag-and-drop.
+  - Images are automatically compressed client-side (max 1280px, ~180 KB WebP/JPEG) and encrypted inside the E2EE payload — staying Zero-DB when online, with a full-screen lightbox viewer.
+- **Reply, Copy & Resilient UX:**
+  - Reply/quote any message (click the quote to jump to the original), copy text, auto-growing multiline composer, automatic & manual reconnect status, send retry without losing drafts, and a privacy-safe background tab unread counter (`(1) 2gether` with zero content preview).
+- **Account-Free Security & AFK Auto-Lock:**
+  - No accounts, emails, or phone numbers — just your device role (`Partner A` / `Partner B`) and your **Shared E2EE Passphrase** (with a built-in 256-bit random passphrase generator and PBKDF2-hardened local verifier).
+  - Configurable **AFK Auto-Lock** (*Off / 1 / 3 / 5 / 15 / 30 min*, default 5 min) and instant lock-and-purge (`Ctrl + L`).
+- **5-Tab Theme Studio & Offline Emoji Picker:**
+  - Role-based default themes + 6 presets + **Saved Custom Themes** (preserved across device resets), 11 color tokens with WCAG contrast warnings, solid/gradient backgrounds, 6 SVG patterns, fonts, bubble styles, density, JSON import/export, and an offline searchable emoji picker.
 
 ---
 
-### Adım 2: Veritabanı Şemasını ve Oda Sırrını Kur
+## Tech Stack
 
-1. Önce en az **32 karakterlik rastgele bir oda sırrı** (`ROOM_SECRET`) üret (ör. terminalde `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
-2. Repodaki `supabase/schema.sql` dosyasının içeriğini kopyala ve Supabase Dashboard -> **SQL Editor** ekranına yapıştır.
-3. Script içindeki `'REPLACE_WITH_YOUR_ROOM_SECRET'` metnini ürettiğin rastgele sırla değiştir ve **Run** butonuna bas.
-
-> **Önemli:** Gerçek oda sırrını hiçbir zaman `supabase/schema.sql` dosyasına kaydedip Git'e commit etme.
+- **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide Icons
+- **Desktop (Optional):** Tauri v2 (Rust + `@tauri-apps/plugin-store`)
+- **Backend:** Supabase (PostgreSQL + RLS + Realtime Broadcast & Presence)
+- **Cryptography:** Web Crypto API (`AES-256-GCM`, `PBKDF2`, `SHA-256`)
 
 ---
 
-### Adım 3: Projeyi İndir ve Paketleri Yükle
+## Step-by-Step Setup Guide
+
+Follow these 6 steps to run your own private two-person instance.
+
+### Prerequisites
+
+- **Node.js** (v20 or later) and **npm**
+- A free [Supabase](https://supabase.com/) account
+- *(Optional — only needed for desktop `.exe` / `.msi` / `.dmg` builds)* **Rust** ([rustup.rs](https://rustup.rs/)) and **Visual Studio C++ Build Tools** on Windows *(Not required for browser mode with `npm run dev`.)*
+
+---
+
+### Step 1: Create Your Own Supabase Project
+
+1. Create a new project in the [Supabase Dashboard](https://supabase.com/dashboard).
+2. Configure the 3 security toggles during creation:
+   - **Enable Data API:** ✅ On
+   - **Grant API access to new tables automatically:** ❌ Off *(Least-privilege principle)*
+   - **Enable RLS on new tables automatically:** ✅ On *(Deny-by-default)*
+
+---
+
+### Step 2: Set Up the Database Schema & Room Secret
+
+1. Generate a random **Room Secret** (`ROOM_SECRET`) of at least **32 characters** (e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
+2. Copy the contents of `supabase/schema.sql` into Supabase Dashboard → **SQL Editor**.
+3. Replace `'REPLACE_WITH_YOUR_ROOM_SECRET'` with your generated secret and click **Run**.
+
+> **Important:** Never commit your real room secret to `supabase/schema.sql` or Git.
+
+---
+
+### Step 3: Clone & Install Dependencies
 
 ```bash
 git clone https://github.com/atgaciran/2gether.git
@@ -76,9 +82,9 @@ npm install
 
 ---
 
-### Adım 4: Yerel `.env` Dosyasını Hazırla
+### Step 4: Create Your Local `.env` File
 
-1. `.env.example` dosyasını `.env` olarak kopyala:
+1. Copy `.env.example` to `.env`:
    ```bash
    # macOS / Linux / Git Bash
    cp .env.example .env
@@ -86,64 +92,65 @@ npm install
    # Windows PowerShell
    Copy-Item .env.example .env
    ```
-2. Supabase Dashboard -> **Project Settings -> API** ekranından **Project URL** ve **`anon` (public)** anahtarını al, `.env` dosyasını doldur:
+2. From Supabase Dashboard → **Project Settings → API**, copy your **Project URL** and **`anon` (public)** key into `.env`:
    ```env
-   VITE_SUPABASE_URL=https://PROJE-ID.supabase.co
-   VITE_SUPABASE_ANON_KEY=SUPABASE-ANON-PUBLIC-KEY
-   VITE_ROOM_SECRET=ADIM-2DE-URETTIGIN-64-KARAKTERLIK-SIR
+   VITE_SUPABASE_URL=https://YOUR-PROJECT-ID.supabase.co
+   VITE_SUPABASE_ANON_KEY=YOUR-SUPABASE-ANON-PUBLIC-KEY
+   VITE_ROOM_SECRET=THE-64-CHAR-SECRET-FROM-STEP-2
    ```
 
-> **Neden `sb_secret` (`service_role`) Değil de `anon` Kullanıyoruz?**
-> - `sb_secret` anahtarı tüm RLS kurallarını bypass eden tam admin anahtarıdır ve Supabase tarayıcı/WebView isteklerinde `sb_secret` kullanımını **`401 Forbidden`** ile doğrudan engeller.
-> - Bu uygulamada güvenlik 3 katmanlıdır: `anon` (dış kapı) + `VITE_ROOM_SECRET` (`is_valid_room()` RLS kilidi) + **Ortak E2EE Parolası** (`.env`'de asla yer almaz, yalnızca RAM'de mesajları çözer).
+> **Why `anon` instead of `service_role`?**
+> - `service_role` bypasses all RLS policies and is blocked (`401 Forbidden`) by Supabase in browser/WebView contexts.
+> - Security in 2gether is 3-layered: `anon` (outer gate) + `VITE_ROOM_SECRET` (`is_valid_room()` RLS lock) + **Shared E2EE Passphrase** (never stored in `.env`, decrypts messages strictly in RAM).
 
-- `.env` dosyası `.gitignore` içindedir ve Git'e asla eklenmez.
+- `.env` is listed in `.gitignore` and is never committed to Git.
 
 ---
 
-### Adım 5: Uygulamayı Çalıştır veya Masaüstü Paketi Derle
+### Step 5: Run in Browser or Build Desktop App
 
-**Hızlı test / tarayıcı geliştirme modu:**
+**Browser development mode:**
 ```bash
 npm run dev
 ```
-Tarayıcıda `http://localhost:1420` adresini aç. Test etmek için iki ayrı pencere (ör. normal + gizli sekme) açıp birinde ilk rolü, diğerinde ikinci rolü seçip **aynı Ortak Şifreleme Parolasını** gir.
+Open `http://localhost:1420`. To test locally, open two windows (e.g. normal + incognito), pick `Partner A` in one and `Partner B` in the other, and enter the **same Shared E2EE Passphrase**.
 
-**Tauri masaüstü penceresi olarak çalıştırma (Rust gerekir):**
+**Tauri desktop development mode (requires Rust):**
 ```bash
 npm run tauri dev
 ```
 
-**İki cihaz için kurulum paketi üretme (`.exe` / `.msi` / `.dmg`):**
+**Build desktop installer (`.exe` / `.msi` / `.dmg`):**
 ```bash
 npm run tauri build
 ```
-Oluşan kurulum dosyasını (`src-tauri/target/release/bundle/` altında) partnerine gönder. İkiniz de aynı **Ortak Şifreleme Parolasını** girerek hemen kullanmaya başlayabilirsiniz.
+Find the generated installer under `src-tauri/target/release/bundle/`.
 
-> **Güvenlik Uyarısı:** `.env` gömülü kişisel kurulum paketlerini **her zaman kendi bilgisayarında (lokalde)** derle. Public bir fork'ta GitHub Actions ile `.env` gömülü build alınırsa oluşan dosya herkese açık olur.
-
----
-
-### Adım 6 (Opsiyonel): Supabase Keep-Alive Otomasyonu
-
-Supabase ücretsiz planındaki projeler 7 gün işlem görmezse otomatik duraklatılır (*pause*). Bunu önlemek için repoda `.github/workflows/supabase-keepalive.yml` hazırdır.
-
-Kendi GitHub fork'unda/repoda aktifleştirmek için **Settings -> Secrets and variables -> Actions** yolunu izle:
-
-1. **Secrets** sekmesine ekle:
-   - `SUPABASE_URL` -> Supabase Proje URL'in
-   - `SUPABASE_ANON_KEY` -> Supabase `anon` public anahtarın
-2. **Variables** sekmesine ekle:
-   - `ENABLE_KEEPALIVE` -> `true` *(Public repolarda secret tanımlamayan fork'ların hata almaması için koruma)*
-3. **Actions -> Supabase Keep-Alive -> Run workflow** ile ilk testi yap (`HTTP Status: 200` dönmelidir). Bundan sonra her gün **16:00 (TRT / 13:00 UTC)** saatinde otomatik çalışacaktır.
+> **Security Note:** Always build personal `.env`-embedded installers **locally** on your own machine — never publish `.env`-embedded artifacts in public GitHub Actions releases.
 
 ---
 
-## Kısayollar
+### Step 6 (Optional): Supabase Keep-Alive Automation
 
-| Kısayol | İşlev |
+Supabase free-tier projects pause after 7 days of inactivity. To prevent this, `.github/workflows/supabase-keepalive.yml` is included.
+
+To enable it on your repository, go to **Settings → Secrets and variables → Actions**:
+
+1. Under **Secrets**, add:
+   - `SUPABASE_URL` → Your Supabase Project URL
+   - `SUPABASE_ANON_KEY` → Your Supabase `anon` public key
+2. Under **Variables**, add:
+   - `ENABLE_KEEPALIVE` → `true` *(Prevents public forks without secrets from failing)*
+3. Test via **Actions → Supabase Keep-Alive → Run workflow** (expects `HTTP Status: 200`). It will then run daily at **13:00 UTC (16:00 TRT)**.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
 | :--- | :--- |
-| `Enter` | Mesaj gönder |
-| `Shift + Enter` | Alt satıra geç |
-| `Ctrl + L` / `Cmd + L` | Görülenleri temizle ve ekranı anında kilitle |
-| `Esc` | Açık emoji penceresini kapat |
+| `Enter` | Send message |
+| `Shift + Enter` | New line |
+| `Ctrl + V` / `Cmd + V` | Paste image from clipboard |
+| `Ctrl + L` / `Cmd + L` | Purge seen messages, clear RAM, and lock immediately |
+| `Esc` | Close emoji picker or image lightbox |
