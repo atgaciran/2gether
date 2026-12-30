@@ -1,25 +1,29 @@
 import { useState, type FormEvent } from "react";
-import { KeyRound, Lock, RotateCcw } from "lucide-react";
-import { deriveEncryptionKey, hashPin } from "../lib/crypto";
+import { Eye, EyeOff, Palette, RotateCcw } from "lucide-react";
+import { deriveEncryptionKey, hashPassphrase } from "../lib/crypto";
 import type { PartnerRole } from "../lib/supabase";
+import { BrandLogo } from "./BrandLogo";
+import { FloatingInput } from "./FloatingInput";
 
 interface LockScreenProps {
   role: PartnerRole;
-  pinHash: string | null;
+  passphraseHash: string | null;
   reason?: string | null;
+  onOpenThemes: () => void;
   onUnlock: (cryptoKey: CryptoKey) => void;
   onResetDevice: () => void;
 }
 
 export function LockScreen({
   role,
-  pinHash,
+  passphraseHash,
   reason,
+  onOpenThemes,
   onUnlock,
   onResetDevice,
 }: LockScreenProps) {
-  const [pin, setPin] = useState("");
   const [passphrase, setPassphrase] = useState("");
+  const [showPassphrase, setShowPassphrase] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,22 +31,23 @@ export function LockScreen({
     e.preventDefault();
     setError(null);
 
-    if (pinHash) {
-      const enteredHash = await hashPin(pin.trim());
-      if (enteredHash !== pinHash) {
-        setError("Uygulama giriş şifresi hatalı.");
-        return;
-      }
-    }
-
-    if (passphrase.trim().length < 6) {
+    const trimmed = passphrase.trim();
+    if (trimmed.length < 6) {
       setError("Ortak şifreleme parolasını girin.");
       return;
     }
 
+    if (passphraseHash) {
+      const enteredHash = await hashPassphrase(trimmed);
+      if (enteredHash !== passphraseHash) {
+        setError("Ortak şifreleme parolası hatalı.");
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
-      const key = await deriveEncryptionKey(passphrase.trim());
+      const key = await deriveEncryptionKey(trimmed);
       onUnlock(key);
     } catch {
       setError("Şifreleme anahtarı oluşturulamadı.");
@@ -58,23 +63,41 @@ export function LockScreen({
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-sm space-y-5 rounded-2xl border p-6 shadow-2xl"
+        className="relative w-full max-w-sm space-y-5 rounded-2xl border p-6 shadow-2xl"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
         }}
       >
+        <button
+          type="button"
+          onClick={onOpenThemes}
+          title="Tema Stüdyosu"
+          className="absolute right-4 top-4 cursor-pointer rounded-lg border p-2 transition hover:opacity-85"
+          style={{
+            backgroundColor: "var(--bg-input)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-primary)",
+          }}
+          aria-label="Tema Stüdyosunu aç"
+        >
+          <Palette className="h-4 w-4" />
+        </button>
+
         <div className="flex flex-col items-center text-center">
           <div
-            className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl"
-            style={{ backgroundColor: "var(--accent)", color: "#ffffff" }}
+            className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border"
+            style={{
+              backgroundColor: "var(--bg-input)",
+              borderColor: "var(--border-subtle)",
+            }}
           >
-            <Lock className="h-6 w-6" />
+            <BrandLogo className="h-7 w-7" />
           </div>
           <h1 className="text-lg font-semibold">2gether Kilitli</h1>
           <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
             {role === "partner_a" ? "Partner A" : "Partner B"} oturumunu açmak
-            için bilgilerini gir
+            için parolanı gir
           </p>
           {reason && (
             <div
@@ -90,52 +113,29 @@ export function LockScreen({
           )}
         </div>
 
-        {pinHash && (
-          <div className="space-y-1.5">
-            <label
-              className="text-xs font-medium"
+        <FloatingInput
+          type={showPassphrase ? "text" : "password"}
+          label="Ortak Şifreleme Parolası (E2EE)"
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+          autoFocus
+          required
+          rightElement={
+            <button
+              type="button"
+              onClick={() => setShowPassphrase((v) => !v)}
+              className="flex cursor-pointer items-center"
               style={{ color: "var(--text-muted)" }}
+              aria-label="Parolayı göster/gizle"
             >
-              Uygulama Şifresi / PIN
-            </label>
-            <input
-              type="password"
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              placeholder="Giriş şifreniz"
-              autoFocus
-              className="w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none"
-              style={{
-                backgroundColor: "var(--bg-input)",
-                borderColor: "var(--border-subtle)",
-              }}
-              required
-            />
-          </div>
-        )}
-
-        <div className="space-y-1.5">
-          <label
-            className="flex items-center gap-1.5 text-xs font-medium"
-            style={{ color: "var(--text-muted)" }}
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-            Ortak Şifreleme Parolası (E2EE)
-          </label>
-          <input
-            type="password"
-            value={passphrase}
-            onChange={(e) => setPassphrase(e.target.value)}
-            placeholder="Ortak gizli parola"
-            autoFocus={!pinHash}
-            className="w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none"
-            style={{
-              backgroundColor: "var(--bg-input)",
-              borderColor: "var(--border-subtle)",
-            }}
-            required
-          />
-        </div>
+              {showPassphrase ? (
+                <EyeOff className="h-4 w-4" />
+              ) : (
+                <Eye className="h-4 w-4" />
+              )}
+            </button>
+          }
+        />
 
         {error && (
           <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">

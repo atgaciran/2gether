@@ -1,4 +1,4 @@
-import type { PartnerRole, RoomConfig } from "./supabase";
+import type { PartnerRole } from "./supabase";
 import {
   DEFAULT_APPEARANCE,
   THEME_PRESETS,
@@ -10,8 +10,7 @@ import {
 
 export interface AppSettings {
   role: PartnerRole | null;
-  pinHash: string | null;
-  runtimeRoomConfig: RoomConfig | null;
+  passphraseHash: string | null;
   themeId: string;
   palette: ThemePalette;
   appearance: ThemeAppearance;
@@ -24,8 +23,7 @@ const STORE_FILENAME = "settings.json";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   role: null,
-  pinHash: null,
-  runtimeRoomConfig: null,
+  passphraseHash: null,
   themeId: THEME_PRESETS[0].id,
   palette: THEME_PRESETS[0].config.palette,
   appearance: THEME_PRESETS[0].config.appearance,

@@ -18,28 +18,28 @@ export interface EncryptedMessageRow {
   seen_at: string | null;
 }
 
-export function getBuildTimeConfig(): RoomConfig | null {
-  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
-  const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
-  const roomSecret = import.meta.env.VITE_ROOM_SECRET?.trim();
-
-  if (!supabaseUrl || !supabaseAnonKey || !roomSecret) {
-    return null;
-  }
-
-  return { supabaseUrl, supabaseAnonKey, roomSecret };
+export function getRoomConfig(): RoomConfig {
+  return {
+    supabaseUrl: import.meta.env.VITE_SUPABASE_URL?.trim() ?? "",
+    supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? "",
+    roomSecret: import.meta.env.VITE_ROOM_SECRET?.trim() ?? "",
+  };
 }
 
 export function createRoomClient(config: RoomConfig): SupabaseClient {
-  return createClient(config.supabaseUrl, config.supabaseAnonKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-    global: {
-      headers: {
-        "x-room-secret": config.roomSecret,
+  return createClient(
+    config.supabaseUrl || "https://placeholder.supabase.co",
+    config.supabaseAnonKey || "placeholder-anon-key",
+    {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
       },
-    },
-  });
+      global: {
+        headers: {
+          "x-room-secret": config.roomSecret,
+        },
+      },
+    }
+  );
 }

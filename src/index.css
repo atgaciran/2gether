@@ -1,17 +1,17 @@
 @import "tailwindcss";
 
 :root {
-  --bg-app: #0f1117;
-  --bg-surface: #181b24;
-  --bg-input: #222634;
-  --text-primary: #f3f4f6;
-  --text-muted: #9ca3af;
-  --accent: #e11d48;
-  --bubble-me-bg: #e11d48;
+  --bg-app: #0d0e11;
+  --bg-surface: #15171b;
+  --bg-input: #1e2026;
+  --text-primary: #f4f5f7;
+  --text-muted: #989da8;
+  --accent: #f06299;
+  --bubble-me-bg: #dc4d84;
   --bubble-me-text: #ffffff;
-  --bubble-partner-bg: #262b3b;
-  --bubble-partner-text: #f3f4f6;
-  --border-subtle: #2e3446;
+  --bubble-partner-bg: #1c91c9;
+  --bubble-partner-text: #ffffff;
+  --border-subtle: #2a2d35;
   --app-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     sans-serif;
   --chat-font-size: 14px;

@@ -90,6 +90,60 @@ export const FONT_STACKS: Record<FontChoice, { label: string; css: string }> = {
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
+    id: "partner-a-pink",
+    name: "Partner A · Pembe",
+    config: {
+      palette: {
+        bgApp: "#0d0e11",
+        bgSurface: "#15171b",
+        bgInput: "#1e2026",
+        textPrimary: "#f4f5f7",
+        textMuted: "#989da8",
+        accent: "#f06299",
+        bubbleMeBg: "#dc4d84",
+        bubbleMeText: "#ffffff",
+        bubblePartnerBg: "#1c91c9",
+        bubblePartnerText: "#ffffff",
+        borderSubtle: "#2a2d35",
+      },
+      appearance: {
+        ...DEFAULT_APPEARANCE,
+        backgroundMode: "solid",
+        gradientFrom: "#0d0e11",
+        gradientTo: "#181a20",
+        pattern: "none",
+        patternOpacity: 0.05,
+      },
+    },
+  },
+  {
+    id: "partner-b-cyan",
+    name: "Partner B · Turkuaz",
+    config: {
+      palette: {
+        bgApp: "#0d0e11",
+        bgSurface: "#15171b",
+        bgInput: "#1e2026",
+        textPrimary: "#f4f5f7",
+        textMuted: "#989da8",
+        accent: "#4dc4f7",
+        bubbleMeBg: "#1c91c9",
+        bubbleMeText: "#ffffff",
+        bubblePartnerBg: "#dc4d84",
+        bubblePartnerText: "#ffffff",
+        borderSubtle: "#2a2d35",
+      },
+      appearance: {
+        ...DEFAULT_APPEARANCE,
+        backgroundMode: "solid",
+        gradientFrom: "#0d0e11",
+        gradientTo: "#181a20",
+        pattern: "none",
+        patternOpacity: 0.05,
+      },
+    },
+  },
+  {
     id: "midnight",
     name: "Midnight",
     config: {
@@ -99,8 +153,8 @@ export const THEME_PRESETS: ThemePreset[] = [
         bgInput: "#222634",
         textPrimary: "#f3f4f6",
         textMuted: "#9ca3af",
-        accent: "#e11d48",
-        bubbleMeBg: "#e11d48",
+        accent: "#c96a84",
+        bubbleMeBg: "#c96a84",
         bubbleMeText: "#ffffff",
         bubblePartnerBg: "#262b3b",
         bubblePartnerText: "#f3f4f6",
@@ -242,6 +296,13 @@ export const THEME_PRESETS: ThemePreset[] = [
     },
   },
 ];
+
+export function getDefaultPresetForRole(
+  role: "partner_a" | "partner_b"
+): ThemePreset {
+  const targetId = role === "partner_a" ? "partner-a-pink" : "partner-b-cyan";
+  return THEME_PRESETS.find((t) => t.id === targetId) ?? THEME_PRESETS[0];
+}
 
 export function buildPatternDataUri(
   pattern: BackgroundPattern,

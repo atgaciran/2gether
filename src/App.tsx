@@ -7,13 +7,13 @@ import {
   DEFAULT_SETTINGS,
   getThemeConfig,
   loadSettings,
-  resetSettings,
   saveSettings,
   type AppSettings,
 } from "./lib/storage";
-import { getBuildTimeConfig } from "./lib/supabase";
+import { getRoomConfig } from "./lib/supabase";
 import {
   applyThemeConfig,
+  getDefaultPresetForRole,
   type ThemeAppearance,
   type ThemeConfig,
   type ThemePalette,
@@ -25,9 +25,9 @@ export function App() {
   const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
   const [lockReason, setLockReason] = useState<string | null>(null);
   const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
+  const [userCustomizedTheme, setUserCustomizedTheme] = useState(false);
 
-  const buildTimeConfig = getBuildTimeConfig();
-  const activeRoomConfig = buildTimeConfig ?? settings.runtimeRoomConfig;
+  const roomConfig = getRoomConfig();
 
   useEffect(() => {
     void (async () => {
@@ -60,6 +60,7 @@ export function App() {
   }
 
   function handleApplyPreset(id: string, config: ThemeConfig) {
+    setUserCustomizedTheme(true);
     void updateAndSave({
       ...settings,
       themeId: id,
@@ -69,6 +70,7 @@ export function App() {
   }
 
   function handleChangeColor(key: keyof ThemePalette, value: string) {
+    setUserCustomizedTheme(true);
     void updateAndSave({
       ...settings,
       palette: { ...settings.palette, [key]: value },
@@ -79,6 +81,7 @@ export function App() {
     key: K,
     value: ThemeAppearance[K]
   ) {
+    setUserCustomizedTheme(true);
     void updateAndSave({
       ...settings,
       appearance: { ...settings.appearance, [key]: value },
@@ -119,9 +122,14 @@ export function App() {
   }
 
   async function handleResetDevice() {
-    await resetSettings();
+    const next: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      customThemes: settings.customThemes,
+    };
     setCryptoKey(null);
-    setSettings(DEFAULT_SETTINGS);
+    setLockReason(null);
+    setUserCustomizedTheme(false);
+    await updateAndSave(next);
   }
 
   if (!settingsLoaded) {
@@ -135,19 +143,38 @@ export function App() {
     );
   }
 
-  const needsOnboarding = !settings.role || !activeRoomConfig;
+  const needsOnboarding = !settings.role;
 
   return (
     <>
       {needsOnboarding ? (
         <OnboardingScreen
-          buildTimeConfig={buildTimeConfig}
-          onComplete={({ role, pinHash, runtimeRoomConfig, cryptoKey: key }) => {
+          onOpenThemes={() => setThemeDrawerOpen(true)}
+          onSelectRole={(selectedRole) => {
+            setUserCustomizedTheme(false);
+            const preset = getDefaultPresetForRole(selectedRole);
+            void updateAndSave({
+              ...settings,
+              themeId: preset.id,
+              palette: preset.config.palette,
+              appearance: preset.config.appearance,
+            });
+          }}
+          onComplete={({ role, passphraseHash, cryptoKey: key }) => {
+            const rolePreset = !userCustomizedTheme
+              ? getDefaultPresetForRole(role)
+              : null;
             void updateAndSave({
               ...settings,
               role,
-              pinHash,
-              runtimeRoomConfig,
+              passphraseHash,
+              ...(rolePreset
+                ? {
+                    themeId: rolePreset.id,
+                    palette: rolePreset.config.palette,
+                    appearance: rolePreset.config.appearance,
+                  }
+                : {}),
             });
             setCryptoKey(key);
           }}
@@ -155,8 +182,9 @@ export function App() {
       ) : !cryptoKey ? (
         <LockScreen
           role={settings.role!}
-          pinHash={settings.pinHash}
+          passphraseHash={settings.passphraseHash}
           reason={lockReason}
+          onOpenThemes={() => setThemeDrawerOpen(true)}
           onUnlock={(key) => {
             setLockReason(null);
             setCryptoKey(key);
@@ -165,7 +193,7 @@ export function App() {
         />
       ) : (
         <ChatView
-          roomConfig={activeRoomConfig}
+          roomConfig={roomConfig}
           role={settings.role!}
           cryptoKey={cryptoKey}
           appearance={settings.appearance}

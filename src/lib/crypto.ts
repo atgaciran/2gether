@@ -77,10 +77,17 @@ export async function decryptMessage(
   return new TextDecoder().decode(decrypted);
 }
 
-export async function hashPin(pin: string): Promise<string> {
+export async function hashPassphrase(passphrase: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(`2gether-pin:${pin}`)
+    new TextEncoder().encode(`2gether-passphrase-verify:${passphrase}`)
   );
   return toBase64(new Uint8Array(digest));
+}
+
+export function generateRandomPassphrase(byteLength = 32): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }

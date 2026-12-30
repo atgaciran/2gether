@@ -3,15 +3,17 @@ import {
   Check,
   CheckCheck,
   Clock,
-  Flame,
+  Eraser,
   Lock,
   Palette,
   Send,
-  Shield,
+  Smile,
 } from "lucide-react";
 import { useChat } from "../hooks/useChat";
 import type { PartnerRole, RoomConfig } from "../lib/supabase";
 import type { ThemeAppearance } from "../theme/themes";
+import { BrandLogo } from "./BrandLogo";
+import { EmojiPicker } from "./EmojiPicker";
 
 interface ChatViewProps {
   roomConfig: RoomConfig;
@@ -68,7 +70,27 @@ export function ChatView({
   } = useChat({ roomConfig, role, cryptoKey });
 
   const [draft, setDraft] = useState("");
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  function handleInsertEmoji(emoji: string) {
+    const el = textareaRef.current;
+    if (!el) {
+      setDraft((prev) => prev + emoji);
+      return;
+    }
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const next = draft.slice(0, start) + emoji + draft.slice(end);
+    setDraft(next);
+    notifyTyping();
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -136,9 +158,7 @@ export function ChatView({
     };
   }, [autoLockMinutes, clearMessagesRam, onLock, purgeSeenMessages]);
 
-  const seenIncomingCount = messages.filter(
-    (m) => m.recipient === role && m.seenAt !== null
-  ).length;
+  const seenCount = messages.filter((m) => m.seenAt !== null).length;
 
   const spacingClass =
     appearance.density === "compact"
@@ -170,17 +190,19 @@ export function ChatView({
         <div className="flex items-center gap-3">
           <div className="relative">
             <div
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-sm font-bold text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border"
+              style={{
+                backgroundColor: "var(--bg-input)",
+                borderColor: "var(--border-subtle)",
+              }}
             >
-              2G
+              <BrandLogo className="h-5 w-5" />
             </div>
             <span
-              className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 ${
-                partnerOnline ? "bg-emerald-400" : "bg-zinc-500"
-              }`}
+              className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 ${partnerOnline ? "bg-emerald-400" : "bg-zinc-500"
+                }`}
               style={{ borderColor: "var(--bg-surface)" }}
-              title={partnerOnline ? "Partner çevrimiçi" : "Partner çevrimdışı"}
+              title={`${role === "partner_a" ? "Partner B" : "Partner A"} ${partnerOnline ? "çevrimiçi" : "çevrimdışı"}`}
             />
           </div>
           <div>
@@ -197,11 +219,8 @@ export function ChatView({
               </span>
             </div>
             <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-              {partnerTyping
-                ? "Yazıyor..."
-                : partnerOnline
-                  ? "Partner çevrimiçi · E2EE aktif"
-                  : "Partner çevrimdışı · E2EE aktif"}
+              {role === "partner_a" ? "Partner B" : "Partner A"}{" "}
+              {partnerOnline ? "çevrimiçi" : "çevrimdışı"}
             </p>
           </div>
         </div>
@@ -242,16 +261,16 @@ export function ChatView({
           <button
             type="button"
             onClick={() => void purgeSeenMessages()}
-            disabled={seenIncomingCount === 0}
-            title="Görülen mesajları şimdi kalıcı olarak sil"
+            disabled={seenCount === 0}
+            title="Görülen tüm mesajları şimdi kalıcı olarak sil"
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
             style={{
               backgroundColor: "var(--bg-input)",
               borderColor: "var(--border-subtle)",
             }}
           >
-            <Flame className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            Temizle{seenIncomingCount > 0 ? ` (${seenIncomingCount})` : ""}
+            <Eraser className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+            Temizle{seenCount > 0 ? ` (${seenCount})` : ""}
           </button>
 
           <button
@@ -309,15 +328,15 @@ export function ChatView({
                 borderColor: "var(--border-subtle)",
               }}
             >
-              <Shield className="h-5 w-5" style={{ color: "var(--accent)" }} />
+              <BrandLogo className="h-7 w-7" />
             </div>
-            <p className="text-sm font-medium">Tamamen temiz ve şifreli</p>
+            <p className="text-sm font-medium">Burası sadece ikinize özel</p>
             <p
-              className="mt-1 max-w-xs text-xs"
+              className="mt-1 max-w-xs text-xs leading-relaxed"
               style={{ color: "var(--text-muted)" }}
             >
-              Mesajlar cihazdan çıkmadan AES-256-GCM ile şifrelenir. Gördüğün
-              mesajlar uygulamadan çıktığın anda kalıcı olarak silinir.
+              Konuşmalarınız gizli kalır ve okuduktan sonra çıktığınızda iz
+              bırakmadan silinir.
             </p>
           </div>
         ) : (
@@ -402,13 +421,35 @@ export function ChatView({
       {/* Composer */}
       <form
         onSubmit={handleSend}
-        className="flex items-end gap-2.5 border-t px-4 py-3"
+        className="relative flex items-end gap-2 border-t px-4 py-3"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
         }}
       >
+        <EmojiPicker
+          open={emojiOpen}
+          onSelect={handleInsertEmoji}
+          onClose={() => setEmojiOpen(false)}
+        />
+
+        <button
+          type="button"
+          onClick={() => setEmojiOpen((v) => !v)}
+          title="Emoji ekle"
+          className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border transition hover:opacity-85"
+          style={{
+            backgroundColor: emojiOpen ? "var(--accent)" : "var(--bg-input)",
+            color: emojiOpen ? "#ffffff" : "var(--text-primary)",
+            borderColor: emojiOpen ? "var(--accent)" : "var(--border-subtle)",
+          }}
+          aria-label="Emoji penceresini aç"
+        >
+          <Smile className="h-5 w-5" />
+        </button>
+
         <textarea
+          ref={textareaRef}
           rows={1}
           value={draft}
           onChange={(e) => {
@@ -416,7 +457,7 @@ export function ChatView({
             notifyTyping();
           }}
           onKeyDown={handleKeyDown}
-          placeholder="Şifreli mesaj yaz... (Enter gönderir)"
+          placeholder="Mesaj (Enter gönderir)"
           className="max-h-32 flex-1 resize-none rounded-xl border px-3.5 py-2.5 outline-none"
           style={{
             fontSize: "var(--chat-font-size)",
