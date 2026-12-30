@@ -10,6 +10,7 @@ import { BrandLogo } from "./BrandLogo";
 import { FloatingInput } from "./FloatingInput";
 
 interface OnboardingScreenProps {
+  roomSecret: string;
   onOpenThemes: () => void;
   onSelectRole?: (role: PartnerRole) => void;
   onComplete: (result: {
@@ -20,6 +21,7 @@ interface OnboardingScreenProps {
 }
 
 export function OnboardingScreen({
+  roomSecret,
   onOpenThemes,
   onSelectRole,
   onComplete,
@@ -45,8 +47,8 @@ export function OnboardingScreen({
     try {
       const trimmed = passphrase.trim();
       const [cryptoKey, passphraseHash] = await Promise.all([
-        deriveEncryptionKey(trimmed),
-        hashPassphrase(trimmed),
+        deriveEncryptionKey(trimmed, roomSecret),
+        hashPassphrase(trimmed, roomSecret),
       ]);
 
       onComplete({

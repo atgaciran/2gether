@@ -42,18 +42,6 @@ export function App() {
     applyThemeConfig(getThemeConfig(settings));
   }, [settings]);
 
-  // Global quick-lock shortcut: Ctrl+L
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
-        e.preventDefault();
-        setCryptoKey(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   async function updateAndSave(next: AppSettings) {
     setSettings(next);
     await saveSettings(next);
@@ -149,6 +137,7 @@ export function App() {
     <>
       {needsOnboarding ? (
         <OnboardingScreen
+          roomSecret={roomConfig.roomSecret}
           onOpenThemes={() => setThemeDrawerOpen(true)}
           onSelectRole={(selectedRole) => {
             setUserCustomizedTheme(false);
@@ -183,9 +172,13 @@ export function App() {
         <LockScreen
           role={settings.role!}
           passphraseHash={settings.passphraseHash}
+          roomSecret={roomConfig.roomSecret}
           reason={lockReason}
           onOpenThemes={() => setThemeDrawerOpen(true)}
-          onUnlock={(key) => {
+          onUnlock={(key, upgradedHash) => {
+            if (upgradedHash) {
+              void updateAndSave({ ...settings, passphraseHash: upgradedHash });
+            }
             setLockReason(null);
             setCryptoKey(key);
           }}

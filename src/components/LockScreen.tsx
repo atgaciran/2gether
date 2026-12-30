@@ -1,6 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { Eye, EyeOff, Palette, RotateCcw } from "lucide-react";
-import { deriveEncryptionKey, hashPassphrase } from "../lib/crypto";
+import {
+  deriveEncryptionKey,
+  hashPassphrase,
+  verifyPassphrase,
+} from "../lib/crypto";
 import type { PartnerRole } from "../lib/supabase";
 import { BrandLogo } from "./BrandLogo";
 import { FloatingInput } from "./FloatingInput";
@@ -8,15 +12,17 @@ import { FloatingInput } from "./FloatingInput";
 interface LockScreenProps {
   role: PartnerRole;
   passphraseHash: string | null;
+  roomSecret: string;
   reason?: string | null;
   onOpenThemes: () => void;
-  onUnlock: (cryptoKey: CryptoKey) => void;
+  onUnlock: (cryptoKey: CryptoKey, upgradedHash?: string) => void;
   onResetDevice: () => void;
 }
 
 export function LockScreen({
   role,
   passphraseHash,
+  roomSecret,
   reason,
   onOpenThemes,
   onUnlock,
@@ -37,18 +43,26 @@ export function LockScreen({
       return;
     }
 
-    if (passphraseHash) {
-      const enteredHash = await hashPassphrase(trimmed);
-      if (enteredHash !== passphraseHash) {
-        setError("Ortak şifreleme parolası hatalı.");
-        return;
-      }
-    }
-
     setSubmitting(true);
     try {
-      const key = await deriveEncryptionKey(trimmed);
-      onUnlock(key);
+      let upgradedHash: string | undefined;
+      if (passphraseHash) {
+        const result = await verifyPassphrase(
+          trimmed,
+          passphraseHash,
+          roomSecret
+        );
+        if (!result.valid) {
+          setError("Ortak şifreleme parolası hatalı.");
+          return;
+        }
+        if (result.needsUpgrade) {
+          upgradedHash = await hashPassphrase(trimmed, roomSecret);
+        }
+      }
+
+      const key = await deriveEncryptionKey(trimmed, roomSecret);
+      onUnlock(key, upgradedHash);
     } catch {
       setError("Şifreleme anahtarı oluşturulamadı.");
     } finally {

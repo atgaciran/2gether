@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
-import { decryptMessage, encryptMessage } from "../lib/crypto";
+import {
+  decodeMessagePayload,
+  decryptMessage,
+  encodeMessagePayload,
+  encryptMessage,
+  type EncryptedImagePayload,
+  type ReplyReference,
+} from "../lib/crypto";
 import {
   createRoomClient,
   type EncryptedMessageRow,
@@ -8,16 +15,30 @@ import {
   type RoomConfig,
 } from "../lib/supabase";
 
+export type ConnectionStatus =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "disconnected";
+
 export interface DecryptedMessage {
   id: string;
   sender: PartnerRole;
   recipient: PartnerRole;
   text: string;
+  image?: EncryptedImagePayload;
+  replyTo?: ReplyReference;
   decryptionFailed: boolean;
   createdAt: string;
   seenAt: string | null;
   /** True when delivered directly over WebSocket Broadcast (never written to Postgres) */
   ephemeralDirect: boolean;
+}
+
+export interface SendMessageInput {
+  text: string;
+  image?: EncryptedImagePayload;
+  replyTo?: ReplyReference;
 }
 
 interface DirectBroadcastPayload {
@@ -63,6 +84,9 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
   const [error, setError] = useState<string | null>(null);
   const [partnerOnline, setPartnerOnline] = useState(false);
   const [partnerTyping, setPartnerTyping] = useState(false);
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>("connecting");
+  const [reconnectTick, setReconnectTick] = useState(0);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
   const partnerOnlineRef = useRef(false);
@@ -70,6 +94,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
   const pendingAcksRef = useRef<Map<string, number>>(new Map());
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingSentRef = useRef<number>(0);
+  const hasConnectedOnceRef = useRef(false);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -85,12 +110,15 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
       ephemeralDirect = false
     ): Promise<DecryptedMessage> => {
       try {
-        const text = await decryptMessage(row.ciphertext, row.iv, cryptoKey);
+        const raw = await decryptMessage(row.ciphertext, row.iv, cryptoKey);
+        const decoded = decodeMessagePayload(raw);
         return {
           id: row.id,
           sender: row.sender,
           recipient: row.recipient,
-          text,
+          text: decoded.text,
+          image: decoded.image,
+          replyTo: decoded.replyTo,
           decryptionFailed: false,
           createdAt: row.created_at,
           seenAt: row.seen_at,
@@ -179,6 +207,35 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
     }
   }, [broadcastSync, client]);
 
+  // Instant single-message burn on both sides (WebSocket RAM + Postgres if persisted)
+  const deleteMessage = useCallback(
+    async (msg: DecryptedMessage) => {
+      const pendingTimer = pendingAcksRef.current.get(msg.id);
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        pendingAcksRef.current.delete(msg.id);
+      }
+
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+
+      void channelRef.current?.send({
+        type: "broadcast",
+        event: "direct_burned",
+        payload: { ids: [msg.id] },
+      });
+
+      if (!msg.ephemeralDirect) {
+        try {
+          await client.from("messages").delete().eq("id", msg.id);
+          broadcastSync();
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+    },
+    [broadcastSync, client]
+  );
+
   const markUnseenAsSeen = useCallback(
     async (unseen: DecryptedMessage[]) => {
       if (unseen.length === 0) return;
@@ -221,13 +278,41 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
     [broadcastSync, client, role]
   );
 
+  const reconnect = useCallback(() => {
+    setConnectionStatus("reconnecting");
+    setReconnectTick((n) => n + 1);
+  }, []);
+
+  // Listen to browser network online/offline events
+  useEffect(() => {
+    const handleOffline = () => {
+      setConnectionStatus("disconnected");
+      setPartnerOnline(false);
+    };
+    const handleOnline = () => {
+      reconnect();
+    };
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [reconnect]);
+
   // Initial load + crash-recovery purge + Realtime Broadcast & Presence channel
   useEffect(() => {
     let active = true;
     let activeChannel: RealtimeChannel | null = null;
+    let retryTimer: number | null = null;
 
     async function init() {
-      setLoading(true);
+      if (!hasConnectedOnceRef.current) {
+        setLoading(true);
+      }
+      setConnectionStatus(
+        hasConnectedOnceRef.current ? "reconnecting" : "connecting"
+      );
       setError(null);
 
       // 1. Startup safety net: remove any DB seen messages left over from an abrupt crash
@@ -304,7 +389,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
             prev.map((m) => (ids.includes(m.id) ? { ...m, seenAt } : m))
           );
         })
-        // Partner burned/cleared direct messages -> remove from our RAM too
+        // Partner burned/deleted direct messages -> remove from our RAM too
         .on("broadcast", { event: "direct_burned" }, ({ payload }) => {
           const ids = (payload as { ids?: string[] } | undefined)?.ids;
           if (!ids?.length) return;
@@ -326,8 +411,27 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
           }
         })
         .subscribe(async (status) => {
+          if (!active) return;
           if (status === "SUBSCRIBED") {
+            const wasReconnecting = hasConnectedOnceRef.current;
+            hasConnectedOnceRef.current = true;
+            setConnectionStatus("connected");
             await channel.track({ online_at: new Date().toISOString() });
+            if (wasReconnecting) {
+              void fetchMessages();
+            }
+          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            setConnectionStatus("reconnecting");
+            setPartnerOnline(false);
+            if (retryTimer === null && navigator.onLine) {
+              retryTimer = window.setTimeout(() => {
+                retryTimer = null;
+                if (active) setReconnectTick((n) => n + 1);
+              }, 3500);
+            }
+          } else if (status === "CLOSED") {
+            setConnectionStatus("disconnected");
+            setPartnerOnline(false);
           }
         });
 
@@ -339,6 +443,9 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
 
     return () => {
       active = false;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
       for (const timer of pendingAcksRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -351,28 +458,49 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
       }
       channelRef.current = null;
     };
-  }, [client, decryptRow, fetchMessages, partnerRole, role, roomConfig.roomSecret]);
+  }, [
+    client,
+    decryptRow,
+    fetchMessages,
+    partnerRole,
+    reconnectTick,
+    role,
+    roomConfig.roomSecret,
+  ]);
 
-  // Mark incoming messages as seen whenever window is focused
+  // Mark incoming messages as seen whenever window is focused + privacy-safe unread title counter
   useEffect(() => {
-    const checkAndMarkSeen = () => {
-      if (!document.hasFocus()) return;
+    const updateTitleAndSeen = () => {
       const unseen = messages.filter(
         (m) => m.recipient === role && m.seenAt === null
       );
-      if (unseen.length > 0) {
-        void markUnseenAsSeen(unseen);
+
+      if (document.hasFocus() && !document.hidden) {
+        document.title = "2gether";
+        if (unseen.length > 0) {
+          void markUnseenAsSeen(unseen);
+        }
+      } else {
+        document.title =
+          unseen.length > 0 ? `(${unseen.length}) 2gether` : "2gether";
       }
     };
 
-    const handleFocus = () => {
-      checkAndMarkSeen();
+    updateTitleAndSeen();
+    window.addEventListener("focus", updateTitleAndSeen);
+    document.addEventListener("visibilitychange", updateTitleAndSeen);
+    return () => {
+      window.removeEventListener("focus", updateTitleAndSeen);
+      document.removeEventListener("visibilitychange", updateTitleAndSeen);
     };
-
-    checkAndMarkSeen();
-    window.addEventListener("focus", handleFocus);
-    return () => window.removeEventListener("focus", handleFocus);
   }, [markUnseenAsSeen, messages, role]);
+
+  // Restore document title on unmount (e.g. lock screen)
+  useEffect(() => {
+    return () => {
+      document.title = "2gether";
+    };
+  }, []);
 
   // Exit-delete hook: Tauri CloseRequested + browser beforeunload fallback
   useEffect(() => {
@@ -403,7 +531,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
       const hasDbSeen = messagesRef.current.some(
         (m) => m.seenAt !== null && !m.ephemeralDirect
       );
-      if (!hasDbSeen) return;
+      if (!hasDbSeen || !roomConfig.supabaseUrl) return;
 
       const baseUrl = roomConfig.supabaseUrl.replace(/\/$/, "");
       const url = `${baseUrl}/rest/v1/messages?seen_at=not.is.null`;
@@ -426,14 +554,15 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
   }, [purgeSeenMessages, role, roomConfig]);
 
   const sendMessage = useCallback(
-    async (rawText: string) => {
+    async ({ text: rawText, image, replyTo }: SendMessageInput): Promise<boolean> => {
       const text = rawText.trim();
-      if (!text) return;
+      if (!text && !image) return false;
 
       setSending(true);
       setError(null);
       try {
-        const { ciphertext, iv } = await encryptMessage(text, cryptoKey);
+        const envelope = encodeMessagePayload({ text, image, replyTo });
+        const { ciphertext, iv } = await encryptMessage(envelope, cryptoKey);
         const id = crypto.randomUUID();
         const createdAt = new Date().toISOString();
 
@@ -444,6 +573,8 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
             sender: role,
             recipient: partnerRole,
             text,
+            image,
+            replyTo,
             decryptionFailed: false,
             createdAt,
             seenAt: null,
@@ -493,7 +624,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
           }, 1800);
 
           pendingAcksRef.current.set(id, fallbackTimer);
-          return;
+          return true;
         }
 
         // MODE 2: Partner is offline -> Store encrypted in Postgres queue
@@ -511,7 +642,7 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
 
         if (insertErr) {
           setError(`Mesaj gönderilemedi: ${insertErr.message}`);
-          return;
+          return false;
         }
 
         if (data) {
@@ -523,8 +654,10 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
         }
 
         broadcastSync();
+        return true;
       } catch {
         setError("Mesaj şifrelenirken bir hata oluştu.");
+        return false;
       } finally {
         setSending(false);
       }
@@ -550,9 +683,12 @@ export function useChat({ roomConfig, role, cryptoKey }: UseChatOptions) {
     error,
     partnerOnline,
     partnerTyping,
+    connectionStatus,
     sendMessage,
+    deleteMessage,
     purgeSeenMessages,
     notifyTyping,
+    reconnect,
     clearMessagesRam: () => setMessages([]),
   };
 }

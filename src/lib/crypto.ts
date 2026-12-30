@@ -1,10 +1,36 @@
 const PBKDF2_ITERATIONS = 310_000;
-const STATIC_SALT = new TextEncoder().encode("2gether-e2ee-v1-salt");
+const ENCRYPTION_SALT_PREFIX = "2gether-e2ee-v1-salt";
+const VERIFY_SALT_PREFIX = "2gether-verify-v1-salt";
+const PBKDF2_HASH_PREFIX = "pbkdf2-v1:";
+
+export interface EncryptedImagePayload {
+  dataUrl: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
+export interface ReplyReference {
+  id: string;
+  sender: "partner_a" | "partner_b";
+  preview: string;
+  hasImage?: boolean;
+}
+
+export interface MessageEnvelope {
+  v: 2;
+  text: string;
+  image?: EncryptedImagePayload;
+  replyTo?: ReplyReference;
+}
 
 function toBase64(bytes: Uint8Array): string {
   let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
   }
   return btoa(binary);
 }
@@ -19,8 +45,18 @@ function fromBase64(base64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+function buildSalt(prefix: string, roomSecret = ""): Uint8Array<ArrayBuffer> {
+  const combined = roomSecret ? `${prefix}:${roomSecret}` : prefix;
+  const encoded = new TextEncoder().encode(combined);
+  const buffer = new ArrayBuffer(encoded.byteLength);
+  const bytes = new Uint8Array(buffer);
+  bytes.set(encoded);
+  return bytes;
+}
+
 export async function deriveEncryptionKey(
-  passphrase: string
+  passphrase: string,
+  roomSecret = ""
 ): Promise<CryptoKey> {
   const keyMaterial = await crypto.subtle.importKey(
     "raw",
@@ -33,7 +69,7 @@ export async function deriveEncryptionKey(
   return crypto.subtle.deriveKey(
     {
       name: "PBKDF2",
-      salt: STATIC_SALT,
+      salt: buildSalt(ENCRYPTION_SALT_PREFIX, roomSecret),
       iterations: PBKDF2_ITERATIONS,
       hash: "SHA-256",
     },
@@ -77,12 +113,89 @@ export async function decryptMessage(
   return new TextDecoder().decode(decrypted);
 }
 
-export async function hashPassphrase(passphrase: string): Promise<string> {
+export function encodeMessagePayload(payload: {
+  text: string;
+  image?: EncryptedImagePayload;
+  replyTo?: ReplyReference;
+}): string {
+  const envelope: MessageEnvelope = {
+    v: 2,
+    text: payload.text,
+    ...(payload.image ? { image: payload.image } : {}),
+    ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
+  };
+  return JSON.stringify(envelope);
+}
+
+export function decodeMessagePayload(raw: string): {
+  text: string;
+  image?: EncryptedImagePayload;
+  replyTo?: ReplyReference;
+} {
+  try {
+    const parsed = JSON.parse(raw) as Partial<MessageEnvelope>;
+    if (parsed && parsed.v === 2 && typeof parsed.text === "string") {
+      return {
+        text: parsed.text,
+        image: parsed.image,
+        replyTo: parsed.replyTo,
+      };
+    }
+  } catch {
+    // Legacy v1 plain-text message
+  }
+  return { text: raw };
+}
+
+/**
+ * PBKDF2-based slow passphrase verifier (310,000 iterations) to resist offline brute-force.
+ */
+export async function hashPassphrase(
+  passphrase: string,
+  roomSecret = ""
+): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(passphrase),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: buildSalt(VERIFY_SALT_PREFIX, roomSecret),
+      iterations: PBKDF2_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+
+  return `${PBKDF2_HASH_PREFIX}${toBase64(new Uint8Array(bits))}`;
+}
+
+async function legacyHashPassphrase(passphrase: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(`2gether-passphrase-verify:${passphrase}`)
   );
   return toBase64(new Uint8Array(digest));
+}
+
+export async function verifyPassphrase(
+  passphrase: string,
+  storedHash: string,
+  roomSecret = ""
+): Promise<{ valid: boolean; needsUpgrade: boolean }> {
+  if (storedHash.startsWith(PBKDF2_HASH_PREFIX)) {
+    const computed = await hashPassphrase(passphrase, roomSecret);
+    return { valid: computed === storedHash, needsUpgrade: false };
+  }
+
+  const legacyComputed = await legacyHashPassphrase(passphrase);
+  return { valid: legacyComputed === storedHash, needsUpgrade: true };
 }
 
 export function generateRandomPassphrase(byteLength = 32): string {
